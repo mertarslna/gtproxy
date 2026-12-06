@@ -20,12 +20,12 @@ use super::interceptor::Interceptor;
 use super::teleport::tile_of;
 use super::world::WorldObject;
 
-pub const MAX_RANGE: u32 = 10;
+pub const MAX_RANGE: u32 = 3;
 const DEFAULT_RANGE: u32 = 3;
-const MIN_INTERVAL_MS: u64 = 100;
+const MIN_INTERVAL_MS: u64 = 400;
 const DEFAULT_INTERVAL_MS: u64 = 500;
 /// Requests sent in one go, so a pile of drops does not flood the server.
-const MAX_PER_PASS: usize = 30;
+const MAX_PER_PASS: usize = 5;
 /// An object we asked for is not asked for again this soon.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 const GEMS: u32 = 112;

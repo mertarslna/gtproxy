@@ -159,10 +159,10 @@ pub fn apply(ic: &mut Interceptor, s: Settings) {
     c.range = s.collect_range.clamp(1, super::collect::MAX_RANGE);
     c.only = s.collect_only;
     c.skip_gems = s.collect_skip_gems;
-    c.interval = Duration::from_millis(s.collect_interval_ms.max(100));
+    c.interval = Duration::from_millis(s.collect_interval_ms.max(400));
     c.show_message = s.collect_message;
     ic.teleport.enabled = s.teleport;
-    ic.teleport.step = Duration::from_millis(s.teleport_step_ms.clamp(10, 500));
+    ic.teleport.step = Duration::from_millis(s.teleport_step_ms.clamp(80, 500));
     if s.wheel_zoom != super::zoom::enabled() {
         if let Err(e) = super::zoom::set_enabled(s.wheel_zoom) {
             tracing::warn!("{e}");

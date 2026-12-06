@@ -25,10 +25,10 @@ use super::world::{FLIPPED_X, IS_ON, Special, WorldMap};
 
 const RANGE_BASE: u8 = 126;
 /// Range shown to the client while teleport mode is on.
-const EXTENDED_RANGE: u8 = 60;
+const EXTENDED_RANGE: u8 = 2;
 /// The two packets of one click arrive within a few ms; ignore the second.
 const CLICK_DEDUP: Duration = Duration::from_millis(300);
-const DEFAULT_STEP: Duration = Duration::from_millis(40);
+const DEFAULT_STEP: Duration = Duration::from_millis(100);
 /// Paths longer than this are refused (huge worlds, very long detours).
 const MAX_PATH: usize = 600;
 
