@@ -454,6 +454,50 @@ impl ProxyApp {
         ui.add_space(12.0);
     }
 
+    fn grumbleteeth_banner(&self, ui: &mut egui::Ui, s: &Snapshot) {
+        if !s.grumbleteeth {
+            return;
+        }
+        egui::Frame::new()
+            .fill(RED.gamma_multiply(0.85))
+            .stroke(Stroke::new(2.0, Color32::from_rgb(255, 196, 196)))
+            .corner_radius(CornerRadius::same(th().radius))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                let w = ui.available_width();
+                ui.set_width(w);
+                ui.set_max_width(w);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("SURG GEREKIYOR — Grumbleteeth tespit edildi!")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .wrap(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Karakter MEMOBUT (44, 24) konumuna yönlendirildi. İyileşene kadar spam duraklatıldı.",
+                                )
+                                .small()
+                                .color(Color32::from_rgb(255, 235, 235)),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if gt_small(ui, "İyileşti", th().button).clicked() {
+                            self.cmd("grumble off");
+                        }
+                    });
+                });
+            });
+        ui.add_space(8.0);
+    }
+
     fn proxy_off(&mut self, ui: &mut egui::Ui) {
         card(ui, None, |ui| {
             ui.vertical_centered(|ui| {
@@ -778,7 +822,14 @@ impl ProxyApp {
                     self.spam_interval = s.spam_interval_secs;
                     self.spam_loaded = true;
                 }
-                labeled_row(ui, "Spam", if s.spam_running { "Çalışıyor" } else { "Kapalı" }, |ui| {
+                let spam_status = if s.grumbleteeth {
+                    "Duraklatıldı (Grumbleteeth)"
+                } else if s.spam_running {
+                    "Çalışıyor"
+                } else {
+                    "Kapalı"
+                };
+                labeled_row(ui, "Spam", spam_status, |ui| {
                     if s.spam_running {
                         if gt_button(ui, "Durdur", RED).clicked() {
                             self.cmd("spam stop");
@@ -1616,6 +1667,7 @@ impl ProxyApp {
             }
         });
         ui.add_space(6.0);
+        self.grumbleteeth_banner(ui, snap);
         if self.page.needs_proxy() && !self.running() && !preview {
             self.proxy_off(ui);
             return;
@@ -1787,6 +1839,7 @@ impl eframe::App for ProxyApp {
             .frame(egui::Frame::new().fill(page_fill).inner_margin(Margin::same(24)))
             .show(ui, |ui| {
                 self.page_header(ui, &snap);
+                self.grumbleteeth_banner(ui, &snap);
                 if self.page.needs_proxy() && !self.running() && preview.is_none() {
                     self.proxy_off(ui);
                     return;

@@ -96,6 +96,7 @@ pub struct Snapshot {
     pub spam_text2: String,
     pub spam_interval_secs: u64,
     pub spam_rainbow: bool,
+    pub grumbleteeth: bool,
     pub auto_pull: bool,
     pub auto_ban: bool,
     pub ban_words: bool,

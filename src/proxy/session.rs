@@ -36,6 +36,8 @@ pub struct Session {
     pub world_owner: Option<String>,
     /// Mods seen being added ("Calm nerves." -> when it ends, if said).
     pub mods: BTreeMap<String, Option<std::time::Instant>>,
+    /// True while the player has the Grumbleteeth malady and needs surgery.
+    pub grumbleteeth: bool,
 }
 
 /// "... (`$Calm nerves.`` mod added, `$2 mins`` left)" -> ("Calm nerves.", true, Some(120 s)).

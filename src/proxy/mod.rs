@@ -170,6 +170,7 @@ pub(crate) fn build_snapshot(ic: &Interceptor, game_connected: bool, server_conn
         spam_text2: f.spam.text2.clone(),
         spam_interval_secs: f.spam.interval.as_secs(),
         spam_rainbow: f.spam.rainbow,
+        grumbleteeth: s.grumbleteeth,
         auto_pull: f.auto_pull.enabled,
         auto_ban: f.auto_ban.enabled,
         ban_words: f.ban_words.enabled,

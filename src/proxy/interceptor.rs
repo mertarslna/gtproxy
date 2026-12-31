@@ -129,12 +129,13 @@ impl Interceptor {
     /// Time-based work, called every bridge loop.
     pub fn tick(&mut self) {
         let now = Instant::now();
-        if self.session.world.is_some() {
+        if self.session.world.is_some() && !self.session.grumbleteeth {
             if let Some(text) = self.features.spam.due(now) {
                 tracing::info!("spam: {text}");
                 self.emit(Effect::chat(&text));
             }
         }
+        super::warp::tick(self);
         chat_tools::tick(self, now);
         teleport::tick(self);
         super::collect::tick(self, now);
@@ -353,6 +354,9 @@ impl Interceptor {
                 self.session.note_mod(&text);
                 super::surgery::on_message(self, &text);
                 super::surgstats::on_message(self, &text);
+            }
+            if f == "OnConsoleMessage" || f == "OnTextOverlay" {
+                super::warp::on_malady_message(self, &text);
             }
             if f == "OnTextOverlay" {
                 super::dropall::on_overlay(self, &text);

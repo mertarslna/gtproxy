@@ -20,12 +20,15 @@ const MENU_TIMEOUT: Duration = Duration::from_secs(5);
 const SB_WALK_TIMEOUT: Duration = Duration::from_secs(20);
 /// Maximum distance (in blocks) to walk away from the white door after an SB/BC warp.
 const SB_WALK_MAX_DIST: i32 = 5;
+/// World and target tile to go to when Grumbleteeth is contracted.
+pub const GRUMBLE_WORLD: &str = "MEMOBUT";
+pub const GRUMBLE_TILE: (i32, i32) = (44, 24);
 
 #[derive(Debug, Clone)]
 pub enum SpawnWalkGoal {
     /// Auto SB/BC warp: pick a random reachable tile up to 5 blocks from the white door.
     RandomNearDoor,
-    /// Vend Finder warp: walk step-by-step to this specific tile (or an adjacent one).
+    /// Vend Finder or Grumbleteeth warp: walk step-by-step to this specific tile.
     ToTile(i32, i32),
 }
 
@@ -35,6 +38,8 @@ pub struct Warp {
     join_on_menu: Option<(String, Instant)>,
     /// Pending walk to start once we spawn inside the target world.
     spawn_walk: Option<(String, SpawnWalkGoal, Instant)>,
+    /// Retry warping to `GRUMBLE_WORLD` once warp cooldown expires.
+    pending_grumble_warp: bool,
     last: Option<Instant>,
 }
 
@@ -107,7 +112,7 @@ pub fn auto_sb(ic: &mut Interceptor, args: &[&str]) {
 
 /// Warps automatically to the world mentioned in an SB/BC `OnConsoleMessage`.
 pub fn on_console_message(ic: &mut Interceptor, text: &str) {
-    if !ic.features.auto_sb {
+    if !ic.features.auto_sb || ic.session.grumbleteeth {
         return;
     }
     let Some(world) = parse_broadcast_world(text) else { return };
@@ -119,6 +124,131 @@ pub fn on_console_message(ic: &mut Interceptor, text: &str) {
     }
     say(ic, format!("Auto SB/BC: warping to `w{world}``..."));
     go_to_and_walk(ic, &world, SpawnWalkGoal::RandomNearDoor);
+}
+
+/// `/grumble [on|off]`: toggle or manually set Grumbleteeth surgery state.
+pub fn grumble(ic: &mut Interceptor, args: &[&str]) {
+    match args.first().copied() {
+        Some("on" | "1" | "true") => trigger_grumbleteeth(ic),
+        Some("off" | "0" | "false") => clear_grumbleteeth(ic),
+        _ => {
+            if ic.session.grumbleteeth {
+                clear_grumbleteeth(ic);
+            } else {
+                trigger_grumbleteeth(ic);
+            }
+        }
+    }
+}
+
+/// Detects Grumbleteeth added / cured from server `OnConsoleMessage` / `OnTextOverlay`.
+pub fn on_malady_message(ic: &mut Interceptor, text: &str) {
+    let plain = super::session::strip_colors(text);
+    // Ignore player chat channels so other players cannot spoof Grumbleteeth.
+    if plain.contains("_CT:[W]_")
+        || plain.contains("_CT:[SB]_")
+        || plain.contains("_CT:[BC]_")
+        || plain.contains("player_chat=")
+    {
+        return;
+    }
+    if let Some((name, added, _)) = super::session::parse_mod(text) {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("grumbleteeth") {
+            if added {
+                trigger_grumbleteeth(ic);
+            } else {
+                clear_grumbleteeth(ic);
+            }
+            return;
+        }
+        if added && lower.starts_with("recovering") && ic.session.grumbleteeth {
+            clear_grumbleteeth(ic);
+            return;
+        }
+    }
+    let lower = plain.to_ascii_lowercase();
+    if !lower.contains("grumbleteeth") {
+        return;
+    }
+    if lower.contains("mod removed") || lower.contains("cured") || lower.contains("no longer") {
+        clear_grumbleteeth(ic);
+    } else if lower.contains("mod added")
+        || lower.contains("malady")
+        || lower.contains("doctor")
+        || lower.contains("infected")
+        || lower.contains("contracted")
+        || lower.contains("have grumbleteeth")
+        || lower.contains("suffering")
+    {
+        trigger_grumbleteeth(ic);
+    }
+}
+
+/// Marks Grumbleteeth active, pauses spam/auto-SB, and heads to `MEMOBUT (44, 24)`.
+pub fn trigger_grumbleteeth(ic: &mut Interceptor) {
+    let already = ic.session.grumbleteeth;
+    ic.session.grumbleteeth = true;
+    if !already {
+        tracing::warn!(
+            "Grumbleteeth detected! Warping to {GRUMBLE_WORLD} ({}, {}), pausing spam",
+            GRUMBLE_TILE.0,
+            GRUMBLE_TILE.1
+        );
+        warn(
+            ic,
+            format!(
+                "Grumbleteeth! Surg gerekiyor -> {GRUMBLE_WORLD} ({}, {})",
+                GRUMBLE_TILE.0, GRUMBLE_TILE.1
+            ),
+        );
+        go_for_grumbleteeth(ic);
+    }
+}
+
+/// Clears Grumbleteeth once cured.
+pub fn clear_grumbleteeth(ic: &mut Interceptor) {
+    if ic.session.grumbleteeth {
+        ic.session.grumbleteeth = false;
+        ic.warp.pending_grumble_warp = false;
+        tracing::info!("Grumbleteeth cleared; spam/auto-SB resumed if enabled");
+        say(ic, "Grumbleteeth iyilesti!");
+    }
+}
+
+fn go_for_grumbleteeth(ic: &mut Interceptor) {
+    if ic
+        .session
+        .world
+        .as_deref()
+        .is_some_and(|w| w.eq_ignore_ascii_case(GRUMBLE_WORLD))
+    {
+        ic.warp.pending_grumble_warp = false;
+        if let Some((start, net_id)) = super::teleport::walk_start(ic) {
+            super::pathing::walk_to_tile_after(ic, start, net_id, GRUMBLE_TILE, Duration::ZERO);
+        }
+        return;
+    }
+    if ic.warp.last.is_some_and(|t| t.elapsed() < COOLDOWN) {
+        ic.warp.pending_grumble_warp = true;
+        return;
+    }
+    ic.warp.pending_grumble_warp = false;
+    go_to_and_walk(
+        ic,
+        GRUMBLE_WORLD,
+        SpawnWalkGoal::ToTile(GRUMBLE_TILE.0, GRUMBLE_TILE.1),
+    );
+}
+
+/// Retries pending Grumbleteeth warp as soon as the warp cooldown expires.
+pub fn tick(ic: &mut Interceptor) {
+    if ic.warp.pending_grumble_warp
+        && ic.session.grumbleteeth
+        && ic.warp.last.is_none_or(|t| t.elapsed() >= COOLDOWN)
+    {
+        go_for_grumbleteeth(ic);
+    }
 }
 
 /// After spawning in a target world, executes any pending post-warp walk
@@ -345,6 +475,42 @@ mod tests {
         assert!(dest == (8, 2) || dest == (9, 2));
         assert!(!path.is_empty());
         assert_eq!(path.last(), Some(&dest));
+    }
+
+    #[test]
+    fn grumbleteeth_warps_to_memobut_and_pauses_spam() {
+        let mut ic = ic();
+        ic.features.spam.running = true;
+        ic.features.spam.text1 = "hello".into();
+        ic.features.auto_sb = true;
+
+        // Player chat mentioning Grumbleteeth (even with mod-like parens) must not trigger.
+        on_malady_message(&mut ic, "CP:_PL:0_OID:_CT:[W]_ `6<`2Troll``>`` (`$Malady: Grumbleteeth!`` mod added)");
+        assert!(!ic.session.grumbleteeth);
+
+        // Real server malady message triggers warp to MEMOBUT and pauses spam.
+        on_malady_message(
+            &mut ic,
+            "Your teeth start chattering! (`$Malady: Grumbleteeth!`` mod added)",
+        );
+        assert!(ic.session.grumbleteeth);
+        assert_eq!(ic.warp.pending(), Some("MEMOBUT"));
+        assert!(matches!(
+            ic.warp.spawn_walk,
+            Some((ref w, SpawnWalkGoal::ToTile(44, 24), _)) if w == "MEMOBUT"
+        ));
+
+        // Spam is suppressed while Grumbleteeth is active.
+        ic.take_effects();
+        ic.tick();
+        assert!(to_server(&ic.take_effects()).is_empty());
+
+        // Curing via Recovering mod clears Grumbleteeth.
+        on_malady_message(
+            &mut ic,
+            "You are recovering from surgery. (`$Recovering`` mod added, `$1 hour`` left)",
+        );
+        assert!(!ic.session.grumbleteeth);
     }
 
     #[test]

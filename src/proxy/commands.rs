@@ -33,6 +33,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "proxy", usage: "", help: "open the proxy status window", run: status },
     Command { name: "warp", usage: "<world>", help: "go to a world (fast, 3 s cooldown)", run: super::warp::warp },
     Command { name: "autosb", usage: "[on|off]", help: "auto warp to SB/BC worlds", run: super::warp::auto_sb },
+    Command { name: "grumble", usage: "[on|off]", help: "grumbleteeth surgery state", run: super::warp::grumble },
     Command { name: "back", usage: "", help: "go to the previous world", run: back },
     Command { name: "relog", usage: "", help: "leave and rejoin this world", run: relog },
     Command { name: "exit", usage: "", help: "leave to the world menu", run: exit },
