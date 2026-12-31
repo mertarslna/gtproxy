@@ -309,6 +309,102 @@ pub fn walk_facing(ic: &mut Interceptor, start: (i32, i32), path: &[(i32, i32)],
     total
 }
 
+/// Walks tile-by-tile (`OnSetPos` + `State` emitted at each step after `initial_delay`)
+/// so both the official client and standalone client visibly walk step-by-step
+/// instead of teleporting to the end.
+pub fn walk_stepwise(
+    ic: &mut Interceptor,
+    start: (i32, i32),
+    path: &[(i32, i32)],
+    net_id: i32,
+    initial_delay: Duration,
+) -> Duration {
+    let Some(&end_tile) = path.last() else { return Duration::ZERO };
+    // Real Growtopia 5.63 client -> server State packets always use:
+    // net_id=0, vec_y=y*32+2, tile=(-1,-1), speed=(±250,0 on ground).
+    // Never send STANDING with non-zero vertical speed or while mid-air.
+    let step = ic.teleport.step.max(Duration::from_millis(200));
+    let user = ic.session.user_id.unwrap_or(0) as u32;
+    let start_grounded = ic
+        .world
+        .as_ref()
+        .is_some_and(|map| !passable(map, &ic.items, user, start.0, start.1 + 1, (0, 1)));
+    let path_grounded: Vec<bool> = path
+        .iter()
+        .map(|&(x, y)| {
+            ic.world
+                .as_ref()
+                .is_some_and(|map| !passable(map, &ic.items, user, x, y + 1, (0, 1)))
+        })
+        .collect();
+    let end_grounded = *path_grounded.last().unwrap_or(&false);
+    let mut prev = start;
+    let mut start_flags = PacketFlags::empty();
+    start_flags.set(PacketFlags::STANDING, start_grounded);
+    start_flags.set(PacketFlags::FACING_LEFT, end_tile.0 < start.0);
+    let start_state = GameUpdatePacket {
+        packet_type: GamePacketType::State,
+        net_id: 0,
+        vec_x: (start.0 * 32) as f32,
+        vec_y: (start.1 * 32) as f32 + 2.0,
+        int_x: -1,
+        int_y: -1,
+        flags: start_flags,
+        ..Default::default()
+    };
+    ic.emit(Effect::ToServer(Message::Game(start_state).encode()).later(initial_delay));
+    for (i, &(x, y)) in path.iter().enumerate() {
+        let at = initial_delay + step * (i as u32 + 1);
+        let dx = x - prev.0;
+        let dy = y - prev.1;
+        let grounded = path_grounded[i];
+        let mut flags = PacketFlags::empty();
+        if dy < 0 {
+            flags.insert(PacketFlags::JUMP);
+        } else if dy == 0 && grounded {
+            flags.insert(PacketFlags::STANDING);
+        }
+        flags.set(PacketFlags::FACING_LEFT, dx < 0);
+        let px = (x * 32) as f32;
+        let py = (y * 32) as f32 + 2.0;
+        let pkt = GameUpdatePacket {
+            packet_type: GamePacketType::State,
+            net_id: 0,
+            vec_x: px,
+            vec_y: py,
+            vec_x2: (dx.signum() * 250) as f32,
+            vec_y2: (dy.signum() * 250) as f32,
+            int_x: -1,
+            int_y: -1,
+            flags,
+            ..Default::default()
+        };
+        ic.emit(Effect::ToServer(Message::Game(pkt).encode()).later(at));
+        ic.emit(Effect::client_call(net_id, vec![Variant::String("OnSetPos".into()), Variant::Vec2(px, py)]).later(at));
+        prev = (x, y);
+    }
+    let end = ((end_tile.0 * 32) as f32, (end_tile.1 * 32) as f32 + 2.0);
+    let total = initial_delay + step * (path.len() as u32 + 1);
+    let mut final_flags = PacketFlags::empty();
+    final_flags.set(PacketFlags::STANDING, end_grounded);
+    final_flags.set(PacketFlags::FACING_LEFT, end_tile.0 < start.0);
+    let final_state = GameUpdatePacket {
+        packet_type: GamePacketType::State,
+        net_id: 0,
+        vec_x: end.0,
+        vec_y: end.1,
+        int_x: -1,
+        int_y: -1,
+        flags: final_flags,
+        ..Default::default()
+    };
+    ic.emit(Effect::ToServer(Message::Game(final_state).encode()).later(total));
+    ic.emit(Effect::client_call(net_id, vec![Variant::String("OnSetPos".into()), Variant::Vec2(end.0, end.1)]).later(total));
+    ic.teleport.busy_until = Some(Instant::now() + total + Duration::from_millis(250));
+    tracing::info!("walk_stepwise {start:?} -> {end_tile:?}: {} steps (delay {}ms)", path.len(), initial_delay.as_millis());
+    total
+}
+
 // ── Command ──────────────────────────────────────────────────────────────────
 
 /// `/tp` toggles Ctrl+click, `/tp <x> <y>` goes there, `/tp speed <ms>`.

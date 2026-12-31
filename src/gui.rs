@@ -79,6 +79,7 @@ fn th() -> Theme {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Overview,
+    Client,
     Features,
     World,
     Roulette,
@@ -87,11 +88,20 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::Overview, Page::Features, Page::World, Page::Roulette, Page::Log, Page::Settings];
+    const ALL: [Page; 7] = [
+        Page::Overview,
+        Page::Client,
+        Page::Features,
+        Page::World,
+        Page::Roulette,
+        Page::Log,
+        Page::Settings,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Page::Overview => "Genel bakış",
+            Page::Client => "Client",
             Page::Features => "Özellikler",
             Page::World => "Dünya",
             Page::Roulette => "Rulet",
@@ -103,6 +113,7 @@ impl Page {
     fn subtitle(self) -> &'static str {
         match self {
             Page::Overview => "Bağlantı, oyuncu ve envanter özeti",
+            Page::Client => "Growtopia'yı açmadan bağlan, hesap, dünya ve konumu gör",
             Page::Features => "Açıp kapatabileceğin proxy özellikleri",
             Page::World => "Dünyalar arası geçiş ve oyuncular",
             Page::Roulette => "Spin kontrolü ve istatistik",
@@ -120,6 +131,7 @@ impl Page {
 pub struct ProxyApp {
     cfg: Config,
     engine: Option<Engine>,
+    client: Option<crate::client::ClientHandle>,
     page: Page,
     /// Last message for the user: (text, is_error).
     message: Option<(String, bool)>,
@@ -127,6 +139,12 @@ pub struct ProxyApp {
     warp: String,
     command: String,
     ping_alert: String,
+    spam_text1: String,
+    spam_text2: String,
+    spam_interval: u64,
+    /// Spam interval while its slider is being dragged.
+    spam_interval_drag: Option<u64>,
+    spam_loaded: bool,
     /// Teleport step while its slider is being dragged.
     tp_drag: Option<u64>,
     /// Collect range while its slider is being dragged.
@@ -134,6 +152,9 @@ pub struct ProxyApp {
     /// Door ID box, item box (vend / floating item search) and "only this item" box.
     door: String,
     find_item: String,
+    vend_sort: &'static str,
+    vend_scope: &'static str,
+    vend_panel_open: bool,
     collect_only: String,
     log_filter: String,
     /// The game's backdrops, if its textures were found.
@@ -167,16 +188,25 @@ pub fn run(cfg: Config, autostart: bool) -> anyhow::Result<()> {
     let app = ProxyApp {
         cfg,
         engine: None,
+        client: None,
         page: Page::Overview,
         message: None,
         autostart,
         warp: String::new(),
         command: String::new(),
         ping_alert: "300".into(),
+        spam_text1: String::new(),
+        spam_text2: String::new(),
+        spam_interval: 5,
+        spam_interval_drag: None,
+        spam_loaded: false,
         tp_drag: None,
         collect_drag: None,
         door: String::new(),
         find_item: String::new(),
+        vend_sort: "cheap",
+        vend_scope: "all",
+        vend_panel_open: false,
         collect_only: String::new(),
         log_filter: String::new(),
         backdrop: None,
@@ -281,8 +311,25 @@ fn apply_style(ctx: &egui::Context, ui_cfg: &crate::config::UiConfig) {
 }
 
 impl ProxyApp {
-    fn running(&self) -> bool {
+    fn client_connected(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.snapshot().connected)
+    }
+
+    fn proxy_running(&self) -> bool {
         self.engine.is_some()
+    }
+
+    fn active_shared(&self) -> Option<&std::sync::Arc<crate::state::Shared>> {
+        if self.client_connected() {
+            self.client.as_ref().map(|c| &c.shared)
+        } else {
+            self.engine.as_ref().map(|e| &e.shared)
+        }
+    }
+
+    /// True when either the standalone client is logged in or the normal proxy is running.
+    fn running(&self) -> bool {
+        self.client_connected() || self.engine.is_some()
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -293,10 +340,11 @@ impl ProxyApp {
         self.message = Some((text.into(), true));
     }
 
-    /// Runs a proxy command (without the `/`), as if typed in game.
+    /// Runs a proxy command (without the `/`), routed to the standalone client
+    /// when it is connected, otherwise to the normal proxy.
     fn cmd(&self, line: impl Into<String>) {
-        if let Some(e) = &self.engine {
-            e.shared.command(line);
+        if let Some(shared) = self.active_shared() {
+            shared.command(line);
         }
     }
 
@@ -361,7 +409,7 @@ impl ProxyApp {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(4.0);
             let width = ui.available_width();
-            if self.running() {
+            if self.proxy_running() {
                 if secondary_button(ui, "Durdur", width, DANGER).clicked() {
                     self.stop();
                 }
@@ -391,8 +439,17 @@ impl ProxyApp {
         });
     }
 
-    fn page_header(&self, ui: &mut egui::Ui) {
-        shadowed(ui, self.page.title(), 26.0, th().text);
+    fn page_header(&self, ui: &mut egui::Ui, s: &Snapshot) {
+        if self.page == Page::World {
+            let world = s.world.as_deref().unwrap_or("-");
+            ui.horizontal(|ui| {
+                shadowed(ui, self.page.title(), 26.0, th().text);
+                ui.add_space(12.0);
+                shadowed(ui, &format!("Mevcut dünya: {world}"), 18.0, th().muted);
+            });
+        } else {
+            shadowed(ui, self.page.title(), 26.0, th().text);
+        }
         shadowed(ui, self.page.subtitle(), 14.0, th().text);
         ui.add_space(12.0);
     }
@@ -465,6 +522,177 @@ impl ProxyApp {
                     self.command.clear();
                 }
             });
+        });
+    }
+
+    fn client_page(&mut self, ui: &mut egui::Ui) {
+        let profile = crate::login_profile::LoginProfile::load_opt();
+        let snap = self.client.as_ref().map(|c| c.snapshot());
+        let running = snap.as_ref().is_some_and(|s| s.running);
+        if running {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+        if self.client.as_ref().is_some_and(|c| c.is_finished()) && !running {
+            // Keep the last snapshot visible until the user restarts.
+        }
+
+        let status_text = snap
+            .as_ref()
+            .map(|s| s.status.as_str())
+            .unwrap_or("Kapalı");
+        let status_color = match snap.as_ref() {
+            Some(s) if s.error.is_some() => DANGER,
+            Some(s) if s.connected => th().accent,
+            Some(s) if s.running => WARN,
+            _ => th().muted,
+        };
+        let account_text = snap
+            .as_ref()
+            .and_then(|s| s.account_name.as_deref())
+            .or_else(|| profile.as_ref().and_then(|p| p.account_name.as_deref()))
+            .unwrap_or("-");
+        let world_text = snap
+            .as_ref()
+            .and_then(|s| s.world.as_deref())
+            .unwrap_or(if running { "Lobi / bekliyor" } else { "-" });
+        let pos_text = match snap.as_ref().and_then(|s| s.pos) {
+            Some((x, y)) => format!("{:.0}, {:.0} (t:{:.0},{:.0})", x, y, x / 32.0, y / 32.0),
+            None => "-".into(),
+        };
+
+        let short_status = match snap.as_ref() {
+            Some(s) if s.error.is_some() => "Hata",
+            Some(s) if s.connected => "Bağlı",
+            Some(s) if s.running => "Bağlanıyor",
+            _ => "Kapalı",
+        };
+        let stats = [
+            ("Durum", short_status, status_color),
+            ("Hesap", account_text, th().text),
+            ("Dünya", world_text, th().text),
+            ("Konum", pos_text.as_str(), th().text),
+        ];
+        flow(ui, 4, 170.0, |ui, i| stat(ui, stats[i].0, stats[i].1, stats[i].2));
+
+        flow(ui, 2, 300.0, |ui, i| match i {
+            0 => card(ui, Some("Bağlantı ve konum"), |ui| {
+                let s = snap.as_ref();
+                let server = s.and_then(|x| x.server.as_deref()).unwrap_or("-");
+                let ping = s
+                    .and_then(|x| x.ping_ms)
+                    .map(|p| format!("{p} ms"))
+                    .unwrap_or_else(|| "-".into());
+                let uid = s
+                    .and_then(|x| x.user_id)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let pos_detail = match s.and_then(|x| x.pos) {
+                    Some((x, y)) => format!("X: {x:.1}, Y: {y:.1} (Tile: {:.0}, {:.0})", x / 32.0, y / 32.0),
+                    None => "-".into(),
+                };
+                let players = s
+                    .filter(|x| x.world.is_some())
+                    .map(|x| x.world_players.to_string())
+                    .unwrap_or_else(|| "-".into());
+                info_row(ui, "Durum", status_text);
+                info_row(ui, "Hesap adı", account_text);
+                info_row(ui, "User ID", &uid);
+                info_row(ui, "Mevcut dünya", world_text);
+                info_row(ui, "Konum", &pos_detail);
+                info_row(ui, "Diğer oyuncular", &players);
+                info_row(ui, "Sunucu", server);
+                info_row(ui, "Ping", &ping);
+                if let Some(err) = s.and_then(|x| x.error.as_deref()) {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(format!("Hata: {err}")).color(DANGER).small()).wrap());
+                }
+                if let Some(msg) = s.and_then(|x| x.last_message.as_deref()) {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(format!("Son mesaj: {msg}")).color(th().muted).small()).wrap());
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if running {
+                        if gt_button(ui, "Durdur", RED).clicked() {
+                            if let Some(c) = self.client.take() {
+                                c.stop();
+                            }
+                            self.message = Some(("Client durduruldu.".into(), false));
+                        }
+                    } else {
+                        let can_start = profile.is_some();
+                        let btn = ui
+                            .add_enabled_ui(can_start, |ui| gt_button(ui, "Client Başlat", th().accent))
+                            .inner;
+                        if btn.clicked() {
+                            if let Some(p) = profile.clone() {
+                                match crate::client::ClientHandle::start(self.cfg.clone(), p) {
+                                    Ok(h) => {
+                                        self.client = Some(h);
+                                        self.message = Some(("Standalone client başlatıldı.".into(), false));
+                                    }
+                                    Err(e) => {
+                                        self.message = Some((format!("Client başlatılamadı: {e:#}"), true));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }),
+            _ => card(ui, Some("Kayıtlı giriş profili"), |ui| {
+                if let Some(p) = &profile {
+                    info_row(ui, "Dosya", crate::login_profile::PROFILE_PATH);
+                    info_row(ui, "Hesap", &p.display_hint());
+                    info_row(ui, "Giriş türü", p.auth_kind());
+                    info_row(
+                        ui,
+                        "Alt sunucu şablonu",
+                        if p.raw_subserver_login.is_some() { "Var" } else { "Yok" },
+                    );
+                    info_row(ui, "Oyun sürümü", p.game_version().as_deref().unwrap_or("-"));
+                    info_row(ui, "Protokol", p.protocol().as_deref().unwrap_or("-"));
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Bu mod Growtopia.exe açmadan, hosts/sertifika değiştirmeden doğrudan bağlanır.")
+                                .small()
+                                .color(th().muted),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Not: Aynı hesap oyunda açıksa mevcut oturum düşer.")
+                                .small()
+                                .color(WARN),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    if !running && gt_button(ui, "Profili Sil", RED).clicked() {
+                        match crate::login_profile::LoginProfile::delete() {
+                            Ok(true) => self.message = Some(("Kayıtlı profil silindi.".into(), false)),
+                            Ok(false) => self.message = Some(("Silinecek profil yok.".into(), false)),
+                            Err(e) => self.message = Some((format!("Profil silinemedi: {e:#}"), true)),
+                        }
+                    }
+                } else {
+                    ui.add(egui::Label::new(RichText::new("Henüz kayıtlı giriş profili yok.").color(WARN)).wrap());
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Önce normal proxy modunda 1 kez Growtopia'ya giriş yapın. \
+                                 Giriş verileriniz otomatik olarak login_profile.json dosyasına kaydedilir.",
+                            )
+                            .small()
+                            .color(th().muted),
+                        )
+                        .wrap(),
+                    );
+                }
+            }),
         });
     }
 
@@ -544,14 +772,64 @@ impl ProxyApp {
                     self.cmd("formalize");
                 }
                 divider(ui);
+                if !self.spam_loaded && s.spam_interval_secs >= 2 {
+                    self.spam_text1 = s.spam_text1.clone();
+                    self.spam_text2 = s.spam_text2.clone();
+                    self.spam_interval = s.spam_interval_secs;
+                    self.spam_loaded = true;
+                }
                 labeled_row(ui, "Spam", if s.spam_running { "Çalışıyor" } else { "Kapalı" }, |ui| {
-                    if s.spam_running && gt_button(ui, "Durdur", RED).clicked() {
-                        self.cmd("spam stop");
+                    if s.spam_running {
+                        if gt_button(ui, "Durdur", RED).clicked() {
+                            self.cmd("spam stop");
+                        }
+                    } else if gt_button(ui, "Başlat", th().accent).clicked() {
+                        if self.spam_text1.trim().is_empty() {
+                            self.error("Mesaj 1 boş olamaz.");
+                        } else {
+                            self.cmd(format!("spam text1 {}", self.spam_text1.trim()));
+                            self.cmd(format!("spam text2 {}", self.spam_text2.trim()));
+                            self.cmd(format!("spam interval {}", self.spam_interval.max(2)));
+                            self.cmd("spam start");
+                        }
                     }
-                    if gt_button(ui, "Oyunda ayarla", th().button).clicked() {
-                        self.cmd("spam");
+                    if gt_small(ui, "Kaydet", th().button).clicked() {
+                        self.cmd(format!("spam text1 {}", self.spam_text1.trim()));
+                        self.cmd(format!("spam text2 {}", self.spam_text2.trim()));
+                        self.cmd(format!("spam interval {}", self.spam_interval.max(2)));
+                        self.info("Spam ayarları kaydedildi.");
                     }
                 });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.spam_text1)
+                        .hint_text("Mesaj 1")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.spam_text2)
+                        .hint_text("Mesaj 2 (isteğe bağlı)")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Aralık").small().color(th().muted));
+                    let mut v = self.spam_interval_drag.unwrap_or(self.spam_interval.max(2));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(60.0, 220.0);
+                    let r = ui.add(egui::Slider::new(&mut v, 2..=60).suffix(" sn"));
+                    if r.dragged() {
+                        self.spam_interval_drag = Some(v);
+                    }
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        self.spam_interval = v;
+                        self.cmd(format!("spam interval {v}"));
+                        self.spam_interval_drag = None;
+                    }
+                });
+                if setting(ui, "Gökkuşağı renkleri", "Mesajlar sırayla farklı renkte gider", s.spam_rainbow) {
+                    self.cmd("spam rainbow");
+                }
             });
         }
     }
@@ -684,6 +962,10 @@ impl ProxyApp {
                     self.cmd(format!("door {}", self.door.trim()));
                 }
             });
+            divider(ui);
+            if setting(ui, "Oto SB/BC git", "SB veya BC geldiğinde dünyaya otomatik gider", s.auto_sb) {
+                self.cmd("autosb");
+            }
         });
         card(ui, Some("Bu dünya"), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -704,12 +986,60 @@ impl ProxyApp {
                     }
                 }
             });
+            let use_proxy_list = self.client_connected();
+            if !use_proxy_list {
+                self.vend_panel_open = false;
+            }
             ui.add_space(4.0);
-            ui.add(egui::TextEdit::singleline(&mut self.find_item).hint_text("Eşya adı").desired_width(ui.available_width().min(360.0)));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.find_item)
+                    .hint_text(if use_proxy_list { "Eşya adı (boş = hepsi)" } else { "Eşya adı" })
+                    .desired_width(ui.available_width().min(360.0)),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let item = self.find_item.trim().to_string();
+            let run_vend_ui = |s_self: &mut Self, item: &str| {
+                s_self.vend_panel_open = true;
+                if item.is_empty() {
+                    s_self.cmd(format!("vendui {} {}", s_self.vend_sort, s_self.vend_scope));
+                } else {
+                    s_self.cmd(format!("vendui {} {} {item}", s_self.vend_sort, s_self.vend_scope));
+                }
+            };
+            if use_proxy_list {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sırala:").small().color(th().muted));
+                    for (label, key) in [("En ucuz", "cheap"), ("En yeni", "new")] {
+                        let colour = if self.vend_sort == key { th().accent } else { th().button };
+                        if gt_small(ui, label, colour).clicked() {
+                            self.vend_sort = key;
+                            if self.vend_panel_open {
+                                run_vend_ui(self, &item);
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Kapsam:").small().color(th().muted));
+                    for (label, key) in [("Tüm dünyalar", "all"), ("Bu dünya", "world")] {
+                        let colour = if self.vend_scope == key { th().accent } else { th().button };
+                        if gt_small(ui, label, colour).clicked() {
+                            self.vend_scope = key;
+                            if self.vend_panel_open {
+                                run_vend_ui(self, &item);
+                            }
+                        }
+                    }
+                });
+            }
+            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                if gt_small(ui, "Vend bul", th().accent).clicked() {
-                    self.cmd(format!("vendfind {item}"));
+                if gt_small(ui, "Vend bul", th().accent).clicked() || enter {
+                    if use_proxy_list {
+                        run_vend_ui(self, &item);
+                    } else {
+                        self.cmd(if item.is_empty() { "vendfind".into() } else { format!("vendfind {item}") });
+                    }
                 }
                 if gt_small(ui, "En ucuz vend'e git", th().button).clicked() && !item.is_empty() {
                     self.cmd(format!("pvend {item}"));
@@ -719,6 +1049,75 @@ impl ProxyApp {
                 }
             });
             ui.label(RichText::new(format!("Kayıtlı vend: {}", s.vends_known)).small().color(th().muted));
+            if use_proxy_list && self.vend_panel_open {
+                ui.add_space(6.0);
+                divider(ui);
+                let sort_label = if s.vend_results_sort == "new" { "En yeni" } else { "En ucuz" };
+                let scope_label = if s.vend_results_scope == "world" { "Bu dünya" } else { "Tüm dünyalar" };
+                let shown = s.vend_results.len();
+                let header = if s.vend_results_total > shown {
+                    format!("{shown}/{} sonuç · {sort_label} · {scope_label}", s.vend_results_total)
+                } else {
+                    format!("{} sonuç · {sort_label} · {scope_label}", s.vend_results_total)
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(header).small().color(th().muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if gt_small(ui, "Kapat", th().button).clicked() {
+                            self.vend_panel_open = false;
+                            self.cmd("vendui clear");
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if s.vend_results.is_empty() {
+                    ui.label(RichText::new("Eşleşen vend bulunamadı.").small().color(th().muted));
+                } else {
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    egui::ScrollArea::vertical()
+                        .id_salt("vend_ui_list")
+                        .min_scrolled_height(240.0)
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            ui.add_space(2.0);
+                            for v in &s.vend_results {
+                                let in_world = s
+                                    .world
+                                    .as_deref()
+                                    .is_some_and(|w| w.eq_ignore_ascii_case(&v.world));
+                                let age = format_vend_age(v.seen, now_secs);
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&v.item_name).size(14.0).strong().color(th().text));
+                                            ui.label(RichText::new(&v.price_text).size(14.0).strong().color(th().accent));
+                                        });
+                                        ui.label(
+                                            RichText::new(format!("{} ({}, {}) · {age}", v.world, v.x, v.y))
+                                                .size(12.0)
+                                                .color(th().muted),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.add_enabled_ui(!in_world, |ui| {
+                                            if gt_button(ui, "Git", th().button).clicked() {
+                                                self.cmd(format!("warp {}", v.world));
+                                            }
+                                        });
+                                        if gt_button(ui, "Vend'e git", th().accent).clicked() {
+                                            self.cmd(format!("vendat {} {} {}", v.x, v.y, v.world));
+                                        }
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                divider(ui);
+                            }
+                        });
+                }
+            }
             divider(ui);
             if setting(ui, "Canlı drop takibi", "Başkalarının attığı ve aldığı eşyalar sohbete yazılır", s.track_drops) {
                 self.cmd("track");
@@ -1025,7 +1424,7 @@ impl ProxyApp {
                             Err(e) => self.error(format!("{e:#}")),
                         }
                     }
-                    if ui.add_enabled_ui(!self.running(), |ui| gt_button(ui, "hosts'u temizle", th().button)).inner.clicked() {
+                    if ui.add_enabled_ui(!self.proxy_running(), |ui| gt_button(ui, "hosts'u temizle", th().button)).inner.clicked() {
                         match hosts::uninstall() {
                             Ok(true) => self.info("hosts dosyası temizlendi."),
                             Ok(false) => self.info("hosts dosyasında proxy satırı yok."),
@@ -1148,7 +1547,7 @@ impl ProxyApp {
                     shadowed(ui, "Growtopia bekleniyor", 22.0, th().text);
                     ui.label(RichText::new("Oyun açılınca bu alana yerleşir.").color(th().muted));
                     ui.add_space(10.0);
-                    if self.running() && gt_button(ui, "Growtopia'yı aç", th().accent).clicked() {
+                    if self.proxy_running() && gt_button(ui, "Growtopia'yı aç", th().accent).clicked() {
                         self.launch_game();
                     }
                 });
@@ -1226,6 +1625,7 @@ impl ProxyApp {
             ui.set_min_width(360.0);
             match self.page {
                 Page::Overview => self.overview(ui, snap),
+                Page::Client => self.client_page(ui),
                 Page::Features => self.features(ui, snap),
                 Page::World => self.world(ui, snap),
                 Page::Roulette => self.roulette(ui, snap),
@@ -1276,7 +1676,7 @@ impl ProxyApp {
                 }
             }
             ui.add_space(8.0);
-            if self.running() {
+            if self.proxy_running() {
                 if gt_small(ui, "Durdur", RED).clicked() {
                     self.stop();
                 }
@@ -1333,7 +1733,7 @@ impl eframe::App for ProxyApp {
         }
         let snap = match preview {
             Some(_) => demo_snapshot(),
-            None => self.engine.as_ref().map(|e| e.shared.snapshot()).unwrap_or_default(),
+            None => self.active_shared().map(|s| s.snapshot()).unwrap_or_default(),
         };
         ui.ctx().request_repaint_after(Duration::from_millis(300));
 
@@ -1386,13 +1786,14 @@ impl eframe::App for ProxyApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(page_fill).inner_margin(Margin::same(24)))
             .show(ui, |ui| {
-                self.page_header(ui);
+                self.page_header(ui, &snap);
                 if self.page.needs_proxy() && !self.running() && preview.is_none() {
                     self.proxy_off(ui);
                     return;
                 }
                 egui::ScrollArea::vertical().id_salt("page").auto_shrink(false).show(ui, |ui| match self.page {
                     Page::Overview => self.overview(ui, &snap),
+                    Page::Client => self.client_page(ui),
                     Page::Features => self.features(ui, &snap),
                     Page::World => self.world(ui, &snap),
                     Page::Roulette => self.roulette(ui, &snap),
@@ -1542,7 +1943,9 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
                 .corner_radius(CornerRadius::same(th().radius))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    let w = ui.available_width();
+                    ui.set_width(w);
+                    ui.set_max_width(w);
                     if let Some(t) = title {
                         shadowed(ui, t, 18.0, th().text);
                         ui.add_space(2.0);
@@ -1552,7 +1955,9 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
                         .corner_radius(CornerRadius::same(th().radius.saturating_sub(2)))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            let iw = ui.available_width();
+                            ui.set_width(iw);
+                            ui.set_max_width(iw);
                             add(ui)
                         })
                         .inner
@@ -1584,6 +1989,7 @@ fn flow(ui: &mut egui::Ui, count: usize, min_width: f32, mut add: impl FnMut(&mu
     for start in (0..count).step_by(cols) {
         ui.columns(cols, |c| {
             for (j, col) in c.iter_mut().enumerate() {
+                col.set_max_width(col.available_width());
                 add(col, start + j);
             }
         });
@@ -1679,15 +2085,31 @@ fn secondary_button(ui: &mut egui::Ui, label: &str, width: f32, colour: Color32)
 /// White text with a soft drop shadow, the way the game draws titles.
 fn shadowed(ui: &mut egui::Ui, text: &str, size: f32, colour: Color32) {
     let mut font = egui::FontId::proportional(size * th().font_scale);
-    let mut galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), colour);
-    // Too wide for the space (a long value in a small card): shrink, never overflow.
+    let mut shown = text.to_string();
+    let mut galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), colour);
+    // Too wide for the space (a long value in a small card): shrink, then elide; never overflow.
     let room = ui.available_width() - 4.0;
     if galley.size().x > room && room > 20.0 {
         font.size = (font.size * room / galley.size().x).max(10.0);
-        galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), colour);
+        galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), colour);
+        if galley.size().x > room {
+            let mut chars: Vec<char> = text.chars().collect();
+            while !chars.is_empty() {
+                chars.pop();
+                let candidate = format!("{}...", chars.iter().collect::<String>());
+                let g = ui.painter().layout_no_wrap(candidate.clone(), font.clone(), colour);
+                shown = candidate;
+                galley = g;
+                if galley.size().x <= room {
+                    break;
+                }
+            }
+        }
     }
-    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::splat(3.0), Sense::hover());
-    shadow_text(ui.painter(), rect.left_top(), egui::Align2::LEFT_TOP, text, font, colour);
+    let size = Vec2::new(galley.size().x.min(room.max(20.0)) + 3.0, galley.size().y + 3.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let clipped = ui.painter().with_clip_rect(rect);
+    shadow_text(&clipped, rect.left_top(), egui::Align2::LEFT_TOP, &shown, font, colour);
 }
 
 fn shadow_text(painter: &egui::Painter, pos: egui::Pos2, align: egui::Align2, text: &str, font: egui::FontId, colour: Color32) {
@@ -1779,6 +2201,16 @@ fn status_pill(ui: &mut egui::Ui, text: &str, colour: Color32) {
 }
 
 /// A roulette number in its wheel colour.
+fn format_vend_age(seen: u64, now: u64) -> String {
+    let ago = now.saturating_sub(seen);
+    match ago {
+        0..60 => "az önce".to_string(),
+        60..3600 => format!("{} dk", ago / 60),
+        3600..86_400 => format!("{} sa", ago / 3600),
+        _ => format!("{} g", ago / 86_400),
+    }
+}
+
 fn spin_ball(ui: &mut egui::Ui, number: u8, colour: char) {
     let fill = match colour {
         '4' => DANGER,

@@ -129,8 +129,11 @@ impl Interceptor {
     /// Time-based work, called every bridge loop.
     pub fn tick(&mut self) {
         let now = Instant::now();
-        if let Some(text) = self.features.spam.due(now) {
-            self.emit(Effect::chat(&text));
+        if self.session.world.is_some() {
+            if let Some(text) = self.features.spam.due(now) {
+                tracing::info!("spam: {text}");
+                self.emit(Effect::chat(&text));
+            }
         }
         chat_tools::tick(self, now);
         teleport::tick(self);
@@ -190,6 +193,12 @@ impl Interceptor {
     fn on_client_text(&mut self, text: &str) -> Verdict {
         super::recorder::client_text(self, text);
         let tp = TextPacket::parse(text);
+        if crate::login_profile::is_login_packet(&tp) {
+            crate::login_profile::capture_from_text(text);
+        } else if tp.get("action").is_none() {
+            let keys: Vec<&str> = tp.lines().iter().map(|(k, _)| k.as_str()).collect();
+            tracing::debug!("non-login generic text keys: {}", keys.join(","));
+        }
         match tp.get("action") {
             Some("input") => {
                 let input = tp.get("text").unwrap_or_default();
@@ -401,6 +410,7 @@ impl Interceptor {
             Some("OnSetPos") if Some(pkt.net_id) == self.session.net_id => {
                 if let Some(Variant::Vec2(x, y)) = vl.get(1) {
                     self.session.pos = Some((*x, *y));
+                    super::warp::on_local_spawn(self);
                 }
                 Verdict::Forward
             }
@@ -422,6 +432,7 @@ impl Interceptor {
                 }
                 if let Some(text) = vl.get(1).and_then(Variant::as_str) {
                     super::info::note_world_owner(self, text);
+                    super::warp::on_console_message(self, text);
                 }
                 self.track_collected(&vl);
                 self.check_spin(pkt, vl, 1)
@@ -479,9 +490,16 @@ impl Interceptor {
         }
         self.session.name = name;
         self.session.raw_name = spawn.get("name").map(String::from);
+        crate::login_profile::update_identity(self.session.name.as_deref(), self.session.user_id);
         if let Some(c) = spawn.get("country") {
             self.session.country = c.split('|').next().map(String::from);
         }
+        if let Some((x, y)) = spawn.get("posXY").and_then(|v| v.split_once('|')) {
+            if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                self.session.pos = Some((x, y));
+            }
+        }
+        super::warp::on_local_spawn(self);
         tools::rewrite_local_spawn(self, pkt, vl)
     }
 
@@ -645,6 +663,7 @@ impl Interceptor {
         };
         let real = (ip, port).to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)?;
         tracing::info!("OnSendToServer: sub-server {real}, rerouting through proxy");
+        crate::login_profile::update_last_server(&real.to_string());
         self.redirect = Some(real);
 
         let local_port = self.cfg.proxy.enet_port;

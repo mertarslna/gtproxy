@@ -18,7 +18,32 @@ use super::world::Special;
 
 /// Results per page.
 const PAGE_SIZE: usize = 15;
+/// Maximum rows exposed to the desktop proxy Vend Finder panel.
+const UI_MAX_RESULTS: usize = 200;
 const VEND_ICON: u32 = 2978;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VendSort {
+    #[default]
+    Cheapest,
+    Newest,
+}
+
+impl VendSort {
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "new" | "newest" => Self::Newest,
+            _ => Self::Cheapest,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cheapest => "cheap",
+            Self::Newest => "new",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Vend {
@@ -52,6 +77,11 @@ pub struct VendDb {
     last: Vec<(String, Vend)>,
     query: String,
     page: usize,
+    /// Last search shown inside the desktop proxy window.
+    pub ui_results: Vec<crate::state::VendEntry>,
+    pub ui_total: usize,
+    pub ui_sort: String,
+    pub ui_scope: String,
 }
 
 impl VendDb {
@@ -83,16 +113,40 @@ impl VendDb {
 
     /// Vends whose item name contains `query`, cheapest first.
     pub fn search(&self, query: &str, name: impl Fn(u32) -> String) -> Vec<(String, Vend)> {
+        self.search_with(query, VendSort::Cheapest, None, name)
+    }
+
+    /// Vends filtered by `query` and optional world name, sorted by `sort`.
+    pub fn search_with(
+        &self,
+        query: &str,
+        sort: VendSort,
+        only_world: Option<&str>,
+        name: impl Fn(u32) -> String,
+    ) -> Vec<(String, Vend)> {
         let q = query.trim().to_lowercase();
         let mut out: Vec<(String, Vend)> = self
             .worlds
             .iter()
+            .filter(|(w, _)| only_world.is_none_or(|target| w.eq_ignore_ascii_case(target)))
             .flat_map(|(w, list)| list.iter().map(move |v| (w.clone(), v.clone())))
             .filter(|(_, v)| q.is_empty() || name(v.item).to_lowercase().contains(&q))
             .collect();
-        out.sort_by(|a, b| {
-            a.1.wl_per_item().partial_cmp(&b.1.wl_per_item()).unwrap_or(std::cmp::Ordering::Equal).then(b.1.seen.cmp(&a.1.seen))
-        });
+        match sort {
+            VendSort::Cheapest => out.sort_by(|a, b| {
+                a.1.wl_per_item()
+                    .partial_cmp(&b.1.wl_per_item())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(b.1.seen.cmp(&a.1.seen))
+            }),
+            VendSort::Newest => out.sort_by(|a, b| {
+                b.1.seen.cmp(&a.1.seen).then_with(|| {
+                    a.1.wl_per_item()
+                        .partial_cmp(&b.1.wl_per_item())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            }),
+        }
         out
     }
 }
@@ -231,6 +285,46 @@ pub fn vendfind(ic: &mut Interceptor, args: &[&str]) {
     search(ic, &args.join(" "));
 }
 
+/// `/vendui clear | <cheap|new> <all|world> [item]`: populates the proxy window list
+/// without opening an in-game dialog.
+pub fn vend_ui(ic: &mut Interceptor, args: &[&str]) {
+    if args.first().is_some_and(|a| a.eq_ignore_ascii_case("clear")) {
+        ic.vends.ui_results.clear();
+        ic.vends.ui_total = 0;
+        return;
+    }
+    let sort = args.first().map(|s| VendSort::parse(s)).unwrap_or_default();
+    let scope = match args.get(1).copied() {
+        Some(s) if s.eq_ignore_ascii_case("world") => "world",
+        _ => "all",
+    };
+    let query = if args.len() > 2 { args[2..].join(" ") } else { String::new() };
+    let items = ic.items.clone();
+    let all = if scope == "world" {
+        match ic.session.world.as_deref() {
+            Some(w) => ic.vends.search_with(&query, sort, Some(w), |id| items.name(id)),
+            None => Vec::new(),
+        }
+    } else {
+        ic.vends.search_with(&query, sort, None, |id| items.name(id))
+    };
+    ic.vends.ui_total = all.len();
+    ic.vends.ui_sort = sort.key().to_string();
+    ic.vends.ui_scope = scope.to_string();
+    ic.vends.ui_results = all
+        .into_iter()
+        .take(UI_MAX_RESULTS)
+        .map(|(world, v)| crate::state::VendEntry {
+            world,
+            item_name: items.name(v.item),
+            price_text: v.price_short(),
+            x: v.x,
+            y: v.y,
+            seen: v.seen,
+        })
+        .collect();
+}
+
 pub fn on_dialog(ic: &mut Interceptor, ret: &DialogReturn) -> bool {
     if ret.name != "vendfind" {
         return false;
@@ -283,6 +377,22 @@ mod tests {
         let r = db.search("dirt", name);
         assert_eq!(r.iter().map(|(w, v)| (w.as_str(), v.price)).collect::<Vec<_>>(), vec![("B", -10), ("A", 3)]);
         assert_eq!((r[0].1.price_short(), r[1].1.price_short()), ("10/WL".to_string(), "3 WL".to_string()));
+    }
+
+    #[test]
+    fn search_supports_newest_and_world_filter() {
+        let mut db = VendDb::default();
+        let old_cheap = Vend { item: 2, price: 1, x: 1, y: 1, seen: 100 };
+        let new_pricey = Vend { item: 2, price: 5, x: 2, y: 2, seen: 200 };
+        db.worlds.insert("A".into(), vec![old_cheap]);
+        db.worlds.insert("B".into(), vec![new_pricey]);
+        let name = |_: u32| "Dirt".to_string();
+
+        let by_new = db.search_with("dirt", VendSort::Newest, None, name);
+        assert_eq!(by_new.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(), vec!["B", "A"]);
+
+        let only_a = db.search_with("dirt", VendSort::Cheapest, Some("a"), name);
+        assert_eq!(only_a.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(), vec!["A"]);
     }
 
     #[test]

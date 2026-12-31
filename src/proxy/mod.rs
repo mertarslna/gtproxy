@@ -8,16 +8,16 @@
 //! sub-server from the last `OnSendToServer`, otherwise the main server from
 //! the last server_data.php answer.
 
-mod commands;
+pub(crate) mod commands;
 mod dialog;
-mod effect;
+pub(crate) mod effect;
 mod fast_item;
 mod features;
 mod inventory;
 mod locks;
 mod tools;
 mod chat_tools;
-mod settings;
+pub(crate) mod settings;
 mod social;
 mod stats;
 mod worlds;
@@ -26,7 +26,7 @@ mod teleport;
 mod zoom;
 mod fake_drop;
 mod scan;
-mod vends;
+pub(crate) mod vends;
 mod warp;
 mod history;
 mod info;
@@ -36,14 +36,14 @@ mod dropall;
 mod surgery;
 mod recorder;
 mod render;
-mod surgstats;
+pub(crate) mod surgstats;
 mod check;
 #[cfg(test)]
 mod feature_tests;
-mod interceptor;
+pub(crate) mod interceptor;
 mod log;
 mod roulette;
-mod session;
+pub mod session;
 
 use anyhow::{Context, Result};
 use rusty_enet as enet;
@@ -53,6 +53,7 @@ use std::time::Duration;
 
 use crate::config::Config;
 use crate::items::ItemNames;
+use crate::protocol::{GamePacketType, Message};
 use crate::state::Shared;
 use effect::{Effect, Scheduler};
 use interceptor::{Interceptor, Verdict};
@@ -106,11 +107,7 @@ pub fn run(cfg: Arc<Config>, shared: Arc<Shared>) -> Result<()> {
     let upstream = Host::new(up_sock, host_settings(1, false)).context("failed to create ENet client")?;
     tracing::info!("ENet proxy listening on {bind}");
 
-    let mut ic = Interceptor::with_items(cfg.clone(), Arc::new(ItemNames::load()));
-    ic.store = settings::Store::new(cfg.system.settings_path.clone().into());
-    settings::load(&mut ic);
-    ic.vends = vends::VendDb::load("vends.json".into());
-    surgstats::stats(&mut ic);
+    let ic = new_interceptor(cfg.clone());
 
     let mut bridge = Bridge {
         shared,
@@ -126,6 +123,86 @@ pub fn run(cfg: Arc<Config>, shared: Arc<Shared>) -> Result<()> {
     };
     bridge.run();
     Ok(())
+}
+
+pub(crate) fn new_interceptor(cfg: Arc<Config>) -> Interceptor {
+    let mut ic = Interceptor::with_items(cfg.clone(), Arc::new(ItemNames::load()));
+    ic.store = settings::Store::new(cfg.system.settings_path.clone().into());
+    settings::load(&mut ic);
+    ic.vends = vends::VendDb::load("vends.json".into());
+    surgstats::stats(&mut ic);
+    ic
+}
+
+pub(crate) fn build_snapshot(ic: &Interceptor, game_connected: bool, server_connected: bool) -> crate::state::Snapshot {
+    let f = &ic.features;
+    let s = &ic.session;
+    let ms = |d: Option<Duration>| d.map(|d| d.as_millis() as u32);
+    let me = s.net_id;
+    crate::state::Snapshot {
+        game_connected,
+        server_connected,
+        server: s.server.map(|a| a.to_string()),
+        client_ping_ms: ms(ic.link.client_rtt),
+        server_ping_ms: ms(ic.link.server_rtt),
+        name: s.name.clone(),
+        world: s.world.clone(),
+        level: s.level,
+        gems: s.gems,
+        locks: (ic.inventory.count(locks::WL), ic.inventory.count(locks::DL), ic.inventory.count(locks::BGL)),
+        inventory_items: ic.inventory.len(),
+        players: s.players.iter().filter(|(id, _)| Some(**id) != me).map(|(k, v)| (*k, v.clone())).collect(),
+        saved_worlds: f.saved_worlds.iter().map(|w| (w.target(), w.description.clone())).collect(),
+        fast_drop: ic.fast_drop,
+        fast_trash: ic.fast_trash,
+        teleport: ic.teleport.enabled,
+        teleport_step_ms: ic.teleport.step.as_millis() as u64,
+        wheel_zoom: zoom::enabled(),
+        hide_clothes: f.hide_clothes,
+        me: f.me,
+        formalize: f.formalize,
+        auto_change: f.auto_change,
+        autosave: f.autosave,
+        wrench: f.wrench.map(|w| w.command().to_string()),
+        ping_alert_ms: f.ping_alert_ms,
+        spam_running: f.spam.running,
+        spam_text1: f.spam.text1.clone(),
+        spam_text2: f.spam.text2.clone(),
+        spam_interval_secs: f.spam.interval.as_secs(),
+        spam_rainbow: f.spam.rainbow,
+        auto_pull: f.auto_pull.enabled,
+        auto_ban: f.auto_ban.enabled,
+        ban_words: f.ban_words.enabled,
+        auto_collect: ic.collect.auto,
+        collect_range: ic.collect.range,
+        collect_only: ic.collect.only.map(|id| ic.items.name(id)),
+        minimal: f.minimal,
+        hide_level: f.hide_level,
+        auto_sb: f.auto_sb,
+        surgery_tips: f.surgery_tips,
+        surgery_auto: f.surgery_auto,
+        surgery_next: f.surgery_next,
+        surgery_briefs: f.surgery_briefs,
+        surgery_food: f.surgery_food,
+        surg_stats: ic.surg_stats.as_ref().map(|s| (s.saved, s.failed, s.session[0], s.session[1])),
+        track_drops: ic.history.track,
+        vends_known: ic.vends.worlds.values().map(Vec::len).sum(),
+        vend_results: ic.vends.ui_results.clone(),
+        vend_results_total: ic.vends.ui_total,
+        vend_results_sort: ic.vends.ui_sort.clone(),
+        vend_results_scope: ic.vends.ui_scope.clone(),
+        spin_history: ic.history.spins.iter().take(12).map(|e| (e.player.clone(), e.number, e.colour)).collect(),
+        roulette_enabled: ic.roulette.enabled,
+        roulette_instant: ic.roulette.instant,
+        roulette_mode: ic.roulette.mode.name().to_string(),
+        spins: crate::state::SpinSummary {
+            total: ic.roulette_stats.total,
+            red: ic.roulette_stats.red,
+            black: ic.roulette_stats.black,
+            green: ic.roulette_stats.green,
+            recent: ic.roulette_stats.recent(),
+        },
+    }
 }
 
 fn host_settings(peers: usize, server_side: bool) -> enet::HostSettings {
@@ -179,66 +256,7 @@ impl Bridge {
     }
 
     fn snapshot(&self) -> crate::state::Snapshot {
-        let ic = &self.ic;
-        let f = &ic.features;
-        let s = &ic.session;
-        let ms = |d: Option<Duration>| d.map(|d| d.as_millis() as u32);
-        let me = s.net_id;
-        crate::state::Snapshot {
-            game_connected: self.game.is_some(),
-            server_connected: self.server_ready,
-            server: s.server.map(|a| a.to_string()),
-            client_ping_ms: ms(ic.link.client_rtt),
-            server_ping_ms: ms(ic.link.server_rtt),
-            name: s.name.clone(),
-            world: s.world.clone(),
-            level: s.level,
-            gems: s.gems,
-            locks: (ic.inventory.count(locks::WL), ic.inventory.count(locks::DL), ic.inventory.count(locks::BGL)),
-            inventory_items: ic.inventory.len(),
-            players: s.players.iter().filter(|(id, _)| Some(**id) != me).map(|(k, v)| (*k, v.clone())).collect(),
-            saved_worlds: f.saved_worlds.iter().map(|w| (w.target(), w.description.clone())).collect(),
-            fast_drop: ic.fast_drop,
-            fast_trash: ic.fast_trash,
-            teleport: ic.teleport.enabled,
-            teleport_step_ms: ic.teleport.step.as_millis() as u64,
-            wheel_zoom: zoom::enabled(),
-            hide_clothes: f.hide_clothes,
-            me: f.me,
-            formalize: f.formalize,
-            auto_change: f.auto_change,
-            autosave: f.autosave,
-            wrench: f.wrench.map(|w| w.command().to_string()),
-            ping_alert_ms: f.ping_alert_ms,
-            spam_running: f.spam.running,
-            auto_pull: f.auto_pull.enabled,
-            auto_ban: f.auto_ban.enabled,
-            ban_words: f.ban_words.enabled,
-            auto_collect: ic.collect.auto,
-            collect_range: ic.collect.range,
-            collect_only: ic.collect.only.map(|id| ic.items.name(id)),
-            minimal: f.minimal,
-            hide_level: f.hide_level,
-            surgery_tips: f.surgery_tips,
-            surgery_auto: f.surgery_auto,
-            surgery_next: f.surgery_next,
-            surgery_briefs: f.surgery_briefs,
-            surgery_food: f.surgery_food,
-            surg_stats: ic.surg_stats.as_ref().map(|s| (s.saved, s.failed, s.session[0], s.session[1])),
-            track_drops: ic.history.track,
-            vends_known: ic.vends.worlds.values().map(Vec::len).sum(),
-            spin_history: ic.history.spins.iter().take(12).map(|e| (e.player.clone(), e.number, e.colour)).collect(),
-            roulette_enabled: ic.roulette.enabled,
-            roulette_instant: ic.roulette.instant,
-            roulette_mode: ic.roulette.mode.name().to_string(),
-            spins: crate::state::SpinSummary {
-                total: ic.roulette_stats.total,
-                red: ic.roulette_stats.red,
-                black: ic.roulette_stats.black,
-                green: ic.roulette_stats.green,
-                recent: ic.roulette_stats.recent(),
-            },
-        }
+        build_snapshot(&self.ic, self.game.is_some(), self.server_ready)
     }
 
     fn flush(&mut self) {
@@ -401,10 +419,15 @@ impl Bridge {
     fn to_server(&mut self, channel: u8, data: Vec<u8>, kind: enet::PacketKind) {
         match self.server {
             Some(id) if self.server_ready => {
-                let _ = self.upstream.peer_mut(id).send(channel, &enet::Packet::new(data, kind));
+                if let Err(e) = self.upstream.peer_mut(id).send(channel, &enet::Packet::new(data, kind)) {
+                    tracing::warn!("to_server send failed on ch {channel}: {e:?}");
+                }
             }
-            Some(_) => self.backlog.push(Pending { channel, data, kind }),
-            None => tracing::debug!("dropping client packet: no server connection"),
+            Some(_) => {
+                tracing::warn!("to_server queued: server not ready yet ({} bytes)", data.len());
+                self.backlog.push(Pending { channel, data, kind });
+            }
+            None => tracing::warn!("to_server dropped: no server connection ({} bytes)", data.len()),
         }
     }
 
@@ -423,7 +446,17 @@ impl Bridge {
     fn apply(&mut self, e: Effect) {
         match e {
             Effect::ToClient(data) => self.to_client(0, data, enet::PacketKind::Reliable),
-            Effect::ToServer(data) => self.to_server(0, data, enet::PacketKind::Reliable),
+            Effect::ToServer(data) => {
+                if self.ic.session.world.is_none() {
+                    if let Some(Message::Game(pkt)) = Message::decode(&data) {
+                        if pkt.packet_type == GamePacketType::State {
+                            tracing::debug!("dropping queued State packet: not in a world");
+                            return;
+                        }
+                    }
+                }
+                self.to_server(0, data, enet::PacketKind::Reliable);
+            }
             Effect::Later(delay, inner) => self.scheduler.push(delay, *inner),
         }
     }

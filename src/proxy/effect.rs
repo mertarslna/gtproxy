@@ -41,9 +41,7 @@ impl Effect {
 
     /// A chat line (or game command like `/pull name`) sent as if typed.
     pub fn chat(text: &str) -> Self {
-        Self::text(format!("action|input
-|text|{text}
-"))
+        Self::text(format!("action|input\n|text|{text}\n"))
     }
 
     /// "Use" an item from the inventory (converts locks, wears clothes).

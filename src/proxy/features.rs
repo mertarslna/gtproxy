@@ -123,6 +123,8 @@ pub struct Features {
     pub minimal: bool,
     /// `/hidelevel`: drop the game's "You need to be Level ..." bubbles.
     pub hide_level: bool,
+    /// `/autosb`: automatically warp to the world in SB/BC broadcasts.
+    pub auto_sb: bool,
     /// `/autosurg`: mark the best tool in surgery windows.
     pub surgery_tips: bool,
     /// `/autosurg auto`: answer surgery windows by itself (never saved).

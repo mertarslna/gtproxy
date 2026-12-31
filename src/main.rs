@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod cert;
+mod client;
 mod config;
 mod dns;
 mod embed;
@@ -12,6 +13,7 @@ mod gui_background;
 mod hosts;
 mod http;
 mod items;
+mod login_profile;
 mod protocol;
 mod proxy;
 mod report;
@@ -32,6 +34,7 @@ usage: gtproxy [command]
   (none)          open the window (or the terminal when system.terminal = true)
   gui             open the window
   run             terminal mode: the proxy in the background, this terminal shows the log
+  client          standalone client: connect without launching Growtopia
   cert install    trust the generated CA for the current Windows user
   cert uninstall  remove that CA again
   hosts remove    remove leftover gtproxy lines from the hosts file
@@ -64,6 +67,7 @@ fn main() -> Result<()> {
         [] | ["gui"] => gui::run(cfg, false),
         // Restarted elevated by the window's Start button.
         ["--start"] => gui::run(cfg, true),
+        ["client"] => client::run_terminal(cfg),
         ["cert", "install"] => {
             cert::install(&cfg.system.cert_dir)?;
             println!("CA installed. Remove it later with `gtproxy cert uninstall`.");

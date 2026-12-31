@@ -475,12 +475,44 @@ fn everyone(ic: &mut Interceptor, action: WrenchAction) {
 // ── Spam ─────────────────────────────────────────────────────────────────────
 
 pub fn spam(ic: &mut Interceptor, args: &[&str]) {
-    if args.first() == Some(&"stop") {
-        ic.features.spam.running = false;
-        say(ic, "spam stopped");
-        return;
+    match args.first().copied() {
+        Some("stop") => {
+            ic.features.spam.running = false;
+            say(ic, "spam stopped");
+        }
+        Some("start") => {
+            let s = &mut ic.features.spam;
+            if s.text1.trim().is_empty() {
+                warn(ic, "Text 1 can't be empty");
+                return;
+            }
+            s.running = true;
+            s.next_at = Instant::now();
+            s.turn = 0;
+            let every = s.interval.as_secs();
+            say(ic, format!("spam started, every {every}s (`w/spam stop`` to stop)"));
+        }
+        Some("text1") => {
+            ic.features.spam.text1 = args[1..].join(" ").trim().to_string();
+        }
+        Some("text2") => {
+            ic.features.spam.text2 = args[1..].join(" ").trim().to_string();
+        }
+        Some("interval") => {
+            if let Some(secs) = args.get(1).and_then(|v| v.parse::<u64>().ok()) {
+                ic.features.spam.interval = Duration::from_secs(secs).max(SPAM_MIN_INTERVAL);
+            }
+        }
+        Some("rainbow") => {
+            let s = &mut ic.features.spam;
+            s.rainbow = match args.get(1).copied() {
+                Some("on" | "1" | "true") => true,
+                Some("off" | "0" | "false") => false,
+                _ => !s.rainbow,
+            };
+        }
+        _ => spam_dialog(ic),
     }
-    spam_dialog(ic);
 }
 
 fn spam_dialog(ic: &mut Interceptor) {

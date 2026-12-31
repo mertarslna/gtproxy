@@ -2,10 +2,12 @@
 //! `/pvend`, `/pfind`, `/tpto`, and `/door` (re-joining the
 //! world at a door ID).
 
+use std::time::Duration;
+
 use super::commands::{say, warn};
 use super::effect::Effect;
 use super::interceptor::Interceptor;
-use super::teleport::{find_path, tile_of, walk, walk_start};
+use super::teleport::{find_path, tile_of, walk_start, walk_stepwise};
 use super::world::{Special, WorldObject};
 
 fn usage(ic: &mut Interceptor, rest: &str) {
@@ -17,19 +19,66 @@ fn object_tile(o: &WorldObject) -> (i32, i32) {
     (((o.x + 8.0) / 32.0).floor() as i32, ((o.y + 8.0) / 32.0).floor() as i32)
 }
 
-/// The tile itself if we can stand there, else a reachable neighbour.
+/// The tile itself if reachable, otherwise its closest reachable neighbour.
 fn stand_at(ic: &Interceptor, start: (i32, i32), target: (i32, i32)) -> Option<Vec<(i32, i32)>> {
     let map = ic.world.as_ref()?;
     let user = ic.session.user_id.unwrap_or(0) as u32;
-    [(0, 0), (0, -1), (-1, 0), (1, 0), (0, 1)]
+    if let Some(exact) = find_path(map, &ic.items, user, start, target) {
+        return Some(exact);
+    }
+    [(0, -1), (-1, 0), (1, 0), (0, 1)]
         .into_iter()
         .filter_map(|(dx, dy)| find_path(map, &ic.items, user, start, (target.0 + dx, target.1 + dy)))
         .min_by_key(Vec::len)
 }
 
 fn go_along(ic: &mut Interceptor, start: (i32, i32), net_id: i32, path: Vec<(i32, i32)>, done: String) {
-    let total = walk(ic, start, &path, net_id);
+    let total = walk_stepwise(ic, start, &path, net_id, Duration::ZERO);
     ic.emit(Effect::console(format!("`9[proxy]`` {done}")).later(total));
+}
+
+/// Walks step-by-step to `target` (or an adjacent reachable tile), warning if blocked.
+pub fn walk_to_tile_after(
+    ic: &mut Interceptor,
+    start: (i32, i32),
+    net_id: i32,
+    target: (i32, i32),
+    initial_delay: Duration,
+) {
+    let Some(path) = stand_at(ic, start, target) else {
+        warn(ic, format!("Can't reach ({}, {})", target.0, target.1));
+        return;
+    };
+    if path.is_empty() {
+        say(ic, format!("Already at ({}, {})", target.0, target.1));
+        return;
+    }
+    let steps = path.len();
+    let total = walk_stepwise(ic, start, &path, net_id, initial_delay);
+    ic.emit(
+        Effect::console(format!("`9[proxy]`` Reached vend at `w({}, {})`` ({steps} steps)", target.0, target.1))
+            .later(total),
+    );
+}
+
+/// `/vendat <x> <y> [world]`: walks step-by-step to a specific vend tile (warping first if in another world).
+pub fn vend_at(ic: &mut Interceptor, args: &[&str]) {
+    let (Some(x), Some(y)) = (
+        args.first().and_then(|s| s.parse::<i32>().ok()),
+        args.get(1).and_then(|s| s.parse::<i32>().ok()),
+    ) else {
+        return usage(ic, "vendat <x> <y> [world]");
+    };
+    if let Some(world) = args.get(2) {
+        let already_there = ic.session.world.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(world));
+        if !already_there {
+            say(ic, format!("Warping to `w{}`` to walk to ({x}, {y})...", world.to_ascii_uppercase()));
+            super::warp::go_to_and_walk(ic, world, super::warp::SpawnWalkGoal::ToTile(x, y));
+            return;
+        }
+    }
+    let Some((start, net_id)) = walk_start(ic) else { return };
+    walk_to_tile_after(ic, start, net_id, (x, y), Duration::ZERO);
 }
 
 // ── /pvend ───────────────────────────────────────────────────────────────────
@@ -162,6 +211,13 @@ mod tests {
         ic.session.net_id = Some(1);
         ic.session.pos = Some((0.0, 32.0)); // tile 0,1
         ic
+    }
+
+    #[test]
+    fn stand_at_prefers_exact_tile_over_closer_neighbour() {
+        let ic = ic();
+        let path = stand_at(&ic, (0, 1), (4, 1)).unwrap();
+        assert_eq!(path.last(), Some(&(4, 1)));
     }
 
     #[test]

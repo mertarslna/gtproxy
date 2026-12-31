@@ -90,6 +90,43 @@ async fn handle(
     }
 }
 
+/// Real server connection info returned by `server_data.php`.
+#[derive(Debug, Clone)]
+pub struct ServerData {
+    pub addr: SocketAddr,
+    pub meta: Option<String>,
+}
+
+/// Fetches the real `server_data.php` directly (used by the standalone client).
+pub async fn fetch_server_data(cfg: &Config, game_version: &str, protocol: &str) -> Result<ServerData> {
+    let user_agent = "UbiServices_SDK_2022.Release.9_PC64_ansi_static";
+    let body = Bytes::from(format!("version={game_version}&platform=0&protocol={protocol}"));
+    let mut last_err = anyhow!("no server_data_hosts configured");
+    for host in &cfg.upstream.server_data_hosts {
+        match fetch_one(cfg, host, user_agent, body.clone()).await {
+            Ok(text) => {
+                let tp = TextPacket::parse(&text);
+                if let Some(maint) = tp.get("maint") {
+                    tracing::warn!("server reports maintenance: {maint}");
+                }
+                let server = tp.get("server").context("server_data has no `server`")?.to_string();
+                let port: u16 = tp.get("port").context("server_data has no `port`")?.parse()?;
+                let addr = (server.as_str(), port)
+                    .to_socket_addrs()?
+                    .find(SocketAddr::is_ipv4)
+                    .with_context(|| format!("cannot resolve game server {server}"))?;
+                let meta = tp.get("meta").map(String::from);
+                return Ok(ServerData { addr, meta });
+            }
+            Err(e) => {
+                tracing::warn!("server_data via {host} failed: {e:#}");
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
 /// Fetches the real server_data.php and returns (rewritten body, real game server address).
 async fn forward_server_data(cfg: &Config, user_agent: &str, body: Bytes) -> Result<(String, SocketAddr)> {
     let mut last_err = anyhow!("no server_data_hosts configured");

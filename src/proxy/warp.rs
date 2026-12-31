@@ -16,11 +16,25 @@ use super::interceptor::Interceptor;
 pub const COOLDOWN: Duration = Duration::from_secs(3);
 /// Give up waiting for the world menu after this.
 const MENU_TIMEOUT: Duration = Duration::from_secs(5);
+/// Give up waiting to enter an SB/BC target world after this.
+const SB_WALK_TIMEOUT: Duration = Duration::from_secs(20);
+/// Maximum distance (in blocks) to walk away from the white door after an SB/BC warp.
+const SB_WALK_MAX_DIST: i32 = 5;
+
+#[derive(Debug, Clone)]
+pub enum SpawnWalkGoal {
+    /// Auto SB/BC warp: pick a random reachable tile up to 5 blocks from the white door.
+    RandomNearDoor,
+    /// Vend Finder warp: walk step-by-step to this specific tile (or an adjacent one).
+    ToTile(i32, i32),
+}
 
 #[derive(Debug, Default)]
 pub struct Warp {
     /// We left; join this world when the world menu comes.
     join_on_menu: Option<(String, Instant)>,
+    /// Pending walk to start once we spawn inside the target world.
+    spawn_walk: Option<(String, SpawnWalkGoal, Instant)>,
     last: Option<Instant>,
 }
 
@@ -71,6 +85,160 @@ pub fn go_to(ic: &mut Interceptor, world: &str) {
     } else {
         ic.emit(Effect::join_world(&world));
     }
+}
+
+/// Warps to `world` and schedules a step-by-step walk to `goal` once spawned there.
+pub fn go_to_and_walk(ic: &mut Interceptor, world: &str, goal: SpawnWalkGoal) {
+    let clean_world = world.to_ascii_uppercase();
+    ic.warp.spawn_walk = Some((clean_world.clone(), goal, Instant::now()));
+    go_to(ic, &clean_world);
+}
+/// `/autosb [on|off]`.
+pub fn auto_sb(ic: &mut Interceptor, args: &[&str]) {
+    let on = match args.first().copied() {
+        Some("on" | "1" | "true") => true,
+        Some("off" | "0" | "false") => false,
+        _ => !ic.features.auto_sb,
+    };
+    ic.features.auto_sb = on;
+    let state = if on { "`2on``" } else { "`4off``" };
+    say(ic, format!("Auto SB/BC warp {state}"));
+}
+
+/// Warps automatically to the world mentioned in an SB/BC `OnConsoleMessage`.
+pub fn on_console_message(ic: &mut Interceptor, text: &str) {
+    if !ic.features.auto_sb {
+        return;
+    }
+    let Some(world) = parse_broadcast_world(text) else { return };
+    if ic.session.world.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(&world)) {
+        return;
+    }
+    if ic.warp.last.is_some_and(|t| t.elapsed() < COOLDOWN) {
+        return;
+    }
+    say(ic, format!("Auto SB/BC: warping to `w{world}``..."));
+    go_to_and_walk(ic, &world, SpawnWalkGoal::RandomNearDoor);
+}
+
+/// After spawning in a target world, executes any pending post-warp walk
+/// (`RandomNearDoor` for SB/BC or `ToTile` for Vend Finder).
+pub fn on_local_spawn(ic: &mut Interceptor) {
+    let Some((target, goal, at)) = ic.warp.spawn_walk.clone() else { return };
+    if at.elapsed() > SB_WALK_TIMEOUT {
+        tracing::warn!("spawn walk expired waiting for {target}");
+        ic.warp.spawn_walk = None;
+        return;
+    }
+    let world_now = ic.session.world.as_deref();
+    if !world_now.is_some_and(|w| w.eq_ignore_ascii_case(&target)) {
+        // Ignore leftover OnSetPos / OnSpawn from the world we are leaving.
+        tracing::debug!("spawn walk waiting: in {world_now:?}, expected {target}");
+        return;
+    }
+    let Some(map) = ic.world.as_ref() else {
+        tracing::warn!("spawn walk skipped: world map not available for {target}");
+        ic.warp.spawn_walk = None;
+        return;
+    };
+    let (Some(pos), Some(net_id)) = (ic.session.pos, ic.session.net_id) else {
+        tracing::info!("spawn walk waiting for pos/net_id (pos={:?}, net_id={:?})", ic.session.pos, ic.session.net_id);
+        return;
+    };
+    ic.warp.spawn_walk = None;
+    let start = super::teleport::tile_of(pos);
+    let user = ic.session.user_id.unwrap_or(0) as u32;
+    match goal {
+        SpawnWalkGoal::RandomNearDoor => {
+            let Some((dest, path)) = pick_random_walk_target(map, &ic.items, user, start, SB_WALK_MAX_DIST, rand_seed()) else {
+                tracing::warn!("auto sb/bc walk: no reachable tile within {SB_WALK_MAX_DIST} blocks of white door {start:?}");
+                return;
+            };
+            let steps = path.len();
+            say(ic, format!("Auto SB/BC: walking to `w({}, {})`` ({steps} steps)", dest.0, dest.1));
+            // Wait briefly after spawn so the server finishes initial spawn state before moving.
+            super::teleport::walk_stepwise(ic, start, &path, net_id, Duration::from_millis(800));
+        }
+        SpawnWalkGoal::ToTile(vx, vy) => {
+            super::pathing::walk_to_tile_after(ic, start, net_id, (vx, vy), Duration::from_millis(800));
+        }
+    }
+}
+
+fn rand_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    nanos ^ nanos.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15
+}
+
+fn pick_random_walk_target(
+    map: &super::world::WorldMap,
+    items: &crate::items::ItemNames,
+    user_id: u32,
+    start: (i32, i32),
+    max_dist: i32,
+    mut state: u64,
+) -> Option<((i32, i32), Vec<(i32, i32)>)> {
+    let mut candidates = Vec::new();
+    for dx in -max_dist..=max_dist {
+        for dy in -max_dist..=max_dist {
+            if (dx == 0 && dy == 0) || dx.abs() + dy.abs() > max_dist {
+                continue;
+            }
+            candidates.push((start.0 + dx, start.1 + dy));
+        }
+    }
+    // Fisher-Yates shuffle with a tiny xorshift64 PRNG so we avoid adding a crate.
+    for i in (1..candidates.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let j = (state as usize) % (i + 1);
+        candidates.swap(i, j);
+    }
+    // Prefer tiles that have solid ground right underneath so the bot doesn't
+    // try to stand in mid-air after spawning at the white door.
+    let mut fallback = None;
+    for dest in candidates {
+        if !super::teleport::passable(map, items, user_id, dest.0, dest.1, (0, 0)) {
+            continue;
+        }
+        let Some(path) = super::teleport::find_path(map, items, user_id, start, dest) else {
+            continue;
+        };
+        if path.is_empty() || path.len() > (max_dist as usize) * 2 {
+            continue;
+        }
+        let grounded = !super::teleport::passable(map, items, user_id, dest.0, dest.1 + 1, (0, 1));
+        if grounded {
+            return Some((dest, path));
+        }
+        if fallback.is_none() {
+            fallback = Some((dest, path));
+        }
+    }
+    fallback
+}
+
+/// Extracts the world name from a Growtopia SB/BC broadcast console message.
+fn parse_broadcast_world(text: &str) -> Option<String> {
+    let clean = super::session::strip_colors(text);
+    // Require the server's broadcast channel tag (and reject world chat) so
+    // normal player messages cannot spoof a warp.
+    let header_end = clean.find(" ").unwrap_or(clean.len());
+    let header = &clean[..header_end];
+    if !header.contains("_CT:[SB]_") && !header.contains("_CT:[BC]_") {
+        return None;
+    }
+    let (_, after_in) = clean.split_once(" in [")?;
+    let (raw_world, _) = after_in.split_once(']')?;
+    let world = raw_world.trim().to_ascii_uppercase();
+    if world.is_empty() || world.len() > 23 || !world.chars().all(|c| c.is_ascii_alphanumeric()) || world == "EXIT" {
+        return None;
+    }
+    Some(world)
 }
 
 /// `OnRequestWorldSelectMenu`: we are out, join right away if we meant to.
@@ -148,6 +316,35 @@ mod tests {
         ic.session.leave_world();
         go_to(&mut ic, "shop|door1");
         assert_eq!(to_server(&ic.take_effects()), vec!["action|join_request\nname|SHOP|DOOR1\ninvitedWorld|0\n"]);
+    }
+
+    #[test]
+    fn parses_sb_and_bc_worlds() {
+        let sb = "CP:_PL:0_OID:_CT:[SB]_ `5** from `2Alice`` in [`$MYWORLD``] ** : `$$selling cheap``";
+        let bc = "CP:_PL:0_OID:_CT:[BC]_ `5** from `2Bob`` in [`$STORE123``] ** : `$$free items``";
+        let chat = "CP:_PL:0_OID:_CT:[W]_ `6<`2Troll``>`` _CT:[SB]_ in [SCAMWORLD]";
+        assert_eq!(parse_broadcast_world(sb).as_deref(), Some("MYWORLD"));
+        assert_eq!(parse_broadcast_world(bc).as_deref(), Some("STORE123"));
+        assert_eq!(parse_broadcast_world(chat), None);
+    }
+
+    #[test]
+    fn random_walk_skips_blocked_tiles() {
+        use crate::items::ItemNames;
+        use crate::proxy::world::{Tile, WorldMap};
+        let dirt: u16 = 2;
+        let items = ItemNames::with_collision(&[(dirt as u32, 1)]);
+        // 15x5 world: surround (7, 2) with dirt except (8, 2) and (9, 2).
+        let (w, h) = (15i32, 5i32);
+        let mut tiles = vec![Tile { fg: dirt, ..Default::default() }; (w * h) as usize];
+        for (x, y) in [(7, 2), (8, 2), (9, 2)] {
+            tiles[(y * w + x) as usize].fg = 0;
+        }
+        let map = WorldMap { name: "T".into(), width: w as u32, height: h as u32, tiles, last_object_uid: Some(0), objects: Vec::new() };
+        let (dest, path) = pick_random_walk_target(&map, &items, 0, (7, 2), 5, 42).unwrap();
+        assert!(dest == (8, 2) || dest == (9, 2));
+        assert!(!path.is_empty());
+        assert_eq!(path.last(), Some(&dest));
     }
 
     #[test]

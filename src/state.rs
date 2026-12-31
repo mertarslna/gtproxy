@@ -92,6 +92,10 @@ pub struct Snapshot {
     pub wrench: Option<String>,
     pub ping_alert_ms: Option<u32>,
     pub spam_running: bool,
+    pub spam_text1: String,
+    pub spam_text2: String,
+    pub spam_interval_secs: u64,
+    pub spam_rainbow: bool,
     pub auto_pull: bool,
     pub auto_ban: bool,
     pub ban_words: bool,
@@ -102,6 +106,7 @@ pub struct Snapshot {
     pub collect_only: Option<String>,
     pub minimal: bool,
     pub hide_level: bool,
+    pub auto_sb: bool,
     pub surgery_tips: bool,
     pub surgery_auto: bool,
     pub surgery_next: bool,
@@ -112,6 +117,11 @@ pub struct Snapshot {
     pub track_drops: bool,
     /// Vends known from all visited worlds.
     pub vends_known: usize,
+    /// Results for the in-proxy Vend Finder list.
+    pub vend_results: Vec<VendEntry>,
+    pub vend_results_total: usize,
+    pub vend_results_sort: String,
+    pub vend_results_scope: String,
     /// Newest first: (player, number, colour code).
     pub spin_history: Vec<(String, u8, char)>,
 
@@ -119,6 +129,16 @@ pub struct Snapshot {
     pub roulette_instant: bool,
     pub roulette_mode: String,
     pub spins: SpinSummary,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VendEntry {
+    pub world: String,
+    pub item_name: String,
+    pub price_text: String,
+    pub x: i32,
+    pub y: i32,
+    pub seen: u64,
 }
 
 #[derive(Debug, Clone, Default)]
