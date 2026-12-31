@@ -9,6 +9,7 @@
 config.toml
 settings.json
 vends.json
+login_profile.json
 report_id.txt
 gtproxy.log
 last_world.dat

@@ -1,8 +1,8 @@
 {
   "raw_login": "protocol|230\nltoken|Vk0Htfid8Q5s3ufAn1dIMonCbZOEfnIJmguBgfZEJGUMAWS5x1fhuq4ZHcw+nrdofhuWZ+TDrbLQNvg6RmCXoPJ+GlN7UD43tR0745/3lC8vh/O5Q8pQ8Y21SVdOAsjv7MvDhOnTLJwtexZ9/l3YBfg8hpRqWYMgp5dMPVhs9YM0otNicA29/gMh1CpHJEZwcBLrDjzrOTvtUsPbg9Ketc/34cACUwJ7pajG7GM5DLET071B7aPrGbVs714RCJmSJFjf5vBI5VRB5rlH/bZcm4QTiQqC9q0va/qgWtitETa1TfRQT8TH2HQxu/OBWsSfNH3sz3F9DzroVJR6c6e1PLvw9wEA39DKFnP3HN8ld+k0pQjBD4XdLdz3dXYYjkbin3fSNkYU0od030KEMxm65+W7cBd69hTmiPKh54atTBwgEKls7CJkOXzgOG1JL2+ewQK4S1vHO+Z9ZCe7pGoZ+A==\nplatformID|0,1,1\nadc|1\n",
-  "raw_subserver_login": "tankIDName|memobut\ntankIDPass|\nrequestedName|\nf|1\nprotocol|230\ngame_version|5.63\nfz|21217272\ncbits|2048\nplayer_age|22\nGDPR|1\nFCMToken|\ncategory|_-5000\ntotalPlaytime|0\nklv|c3342468bf749c352c798d7da4abb5f39d3b75fb56f1c9742cc4306245416eb7\nhash2|-938252204\nmeta|VvH7VwJf/Lzir5tTitdQvW44jfa2HexcN5ceLRDR4CI=\nfhash|-716928004\nrid|026F251804CF9D62071FF517089433B1\nplatformID|0,1,1\ndeviceVersion|0\ncountry|tr\nhash|-693354733\nmac|b4:8c:9d:50:0d:9b\nwk|23BA93530746043FE06BE17F0A99A8F8\nzf|-1139911950aga|false\nagmin|-1\nagmax|-1lmode|1\nuser|234521600\ntoken|1767032\nUUIDToken|02923114F3D0859E00420156C4F61B6B\ndoorID|0\naat|2\n",
-  "account_name": null,
-  "user_id": null,
-  "saved_at": 1798718033,
-  "last_server": "213.179.209.177:17116"
+  "raw_subserver_login": "tankIDName|\ntankIDPass|\nrequestedName|\nf|1\nprotocol|230\ngame_version|5.63\nfz|21217272\ncbits|2048\nplayer_age|22\nGDPR|1\nFCMToken|\ncategory|_-5000\ntotalPlaytime|0\nklv|c3342468bf749c352c798d7da4abb5f39d3b75fb56f1c9742cc4306245416eb7\nhash2|-938252204\nmeta|VvH7VwJf/Lzir5tTitdQvW44jfa2HexcN5ceLRDR4CI=\nfhash|-716928004\nrid|026F251804CF9D62071FF517089433B1\nplatformID|0,1,1\ndeviceVersion|0\ncountry|tr\nhash|-693354733\nmac|b4:8c:9d:50:0d:9b\nwk|23BA93530746043FE06BE17F0A99A8F8\nzf|-1139911950aga|false\nagmin|-1\nagmax|-1lmode|2\nuser|234521600\ntoken|1767032\nUUIDToken|02923114F3D0859E00420156C4F61B6B\ndoorID|0\naat|2\n",
+  "account_name": "memobut",
+  "user_id": 234521600,
+  "saved_at": 1798718048,
+  "last_server": "213.179.209.177:17131"
 }
