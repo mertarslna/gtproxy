@@ -16,7 +16,6 @@ mod items;
 mod login_profile;
 mod protocol;
 mod proxy;
-mod report;
 mod state;
 mod terminal;
 mod ui_log;
@@ -115,7 +114,6 @@ fn init_logging(level: &str) {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .with(file)
-        .with(report::ErrorLayer)
         .with(tracing_subscriber::fmt::layer().with_target(false).with_ansi(false).with_writer(ui_log::writer))
         .init();
 }

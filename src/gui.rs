@@ -1489,34 +1489,6 @@ impl ProxyApp {
 
     fn settings_right(&mut self, ui: &mut egui::Ui) {
         {
-            card(ui, Some("Panel paylaşımı"), |ui| {
-                let r = &mut self.cfg.report;
-                ui.label(
-                    RichText::new(
-                        "Varsayılan açık; istersen kapatabilirsin. Vend fiyatları (dünyaya girince), spin sonuçları (oyuncu adı olmadan) ve proxy hataları web paneline gönderilir. GrowID, şifre, token, sohbet ve oyuncu isimleri asla gönderilmez.",
-                    )
-                    .small()
-                    .color(th().muted),
-                );
-                divider(ui);
-                if setting(ui, "Paylaş", "Kaydet, sonraki başlatmada geçerli", r.enabled) {
-                    r.enabled = !r.enabled;
-                }
-                if r.enabled {
-                    ui.label(RichText::new("Panel adresi (boş = projenin paneli)").small().color(th().muted));
-                    ui.add(egui::TextEdit::singleline(&mut r.url).hint_text("https://...").desired_width(f32::INFINITY));
-                    divider(ui);
-                    if setting(ui, "Vendler", "Dünya, konum, eşya, fiyat", r.vends) {
-                        r.vends = !r.vends;
-                    }
-                    if setting(ui, "Spinler", "Dünya, sayı, renk; isim yok", r.spins) {
-                        r.spins = !r.spins;
-                    }
-                    if setting(ui, "Hatalar", "Proxy'nin uyarı ve hata satırları", r.errors) {
-                        r.errors = !r.errors;
-                    }
-                }
-            });
             card(ui, Some("Ağ"), |ui| {
                 let text = |ui: &mut egui::Ui, value: &mut String| {
                     ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));

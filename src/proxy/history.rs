@@ -80,7 +80,6 @@ fn push<T>(list: &mut VecDeque<T>, entry: T) {
 // ── Roulette ─────────────────────────────────────────────────────────────────
 
 pub fn record_spin(ic: &mut Interceptor, spin: &Spin) {
-    crate::report::spin(ic.session.world.as_deref().unwrap_or("-"), spin.number, spin.colour);
     push(
         &mut ic.history.spins,
         SpinEntry { player: spin.player.clone(), number: spin.number, colour: spin.colour, at: now() },

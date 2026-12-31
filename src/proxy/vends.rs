@@ -211,12 +211,6 @@ pub fn record_world(ic: &mut Interceptor) {
     if list.is_empty() && !ic.vends.worlds.contains_key(&name) {
         return;
     }
-    crate::report::vends(
-        &name,
-        list.iter()
-            .map(|v| crate::report::VendItem { x: v.x, y: v.y, item: v.item, name: ic.items.name(v.item), price: v.price })
-            .collect(),
-    );
     tracing::info!("{} vending machines with items in {name}", list.len());
     if list.is_empty() {
         ic.vends.worlds.remove(&name);

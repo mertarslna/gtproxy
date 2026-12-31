@@ -49,7 +49,6 @@ impl Engine {
             None
         };
 
-        crate::report::start(&cfg.report);
         let thread = std::thread::Builder::new()
             .name("proxy".into())
             .spawn({

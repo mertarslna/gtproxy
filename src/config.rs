@@ -13,29 +13,7 @@ pub struct Config {
     pub log: LogConfig,
     pub command: CommandConfig,
     pub ui: UiConfig,
-    pub report: ReportConfig,
 }
-
-/// Sharing with the web panel (`report.rs`). On by default; Settings turns it off.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReportConfig {
-    pub enabled: bool,
-    /// Panel address, e.g. `https://example.com/gtproxy`; empty = the project's panel.
-    pub url: String,
-    pub vends: bool,
-    pub spins: bool,
-    pub errors: bool,
-}
-
-impl Default for ReportConfig {
-    fn default() -> Self {
-        Self { enabled: true, url: String::new(), vends: true, spins: true, errors: true }
-    }
-}
-
-/// The project's panel; empty until the domain is set.
-pub const DEFAULT_REPORT_URL: &str = "https://gtproxy.xyz";
 
 /// Look of the desktop window; edited live in its Settings page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,7 +129,6 @@ impl Default for Config {
             log: LogConfig::default(),
             command: CommandConfig::default(),
             ui: UiConfig::default(),
-            report: ReportConfig::default(),
         }
     }
 }
